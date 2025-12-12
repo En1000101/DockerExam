@@ -9,12 +9,10 @@ services:
       MYSQL_PASSWORD: apppass
     command: --default-authentication-plugin=mysql_native_password
     networks:
-      - backend_net
-    expose:
-      - "3306"
+      - secure_back
 
   app:
-    build: ./app
+    build: localhost:5000/app:latest
     container_name: app
     environment:
       DB_HOST: db
@@ -22,25 +20,103 @@ services:
       DB_PASS: apppass
       DB_NAME: appdb
     networks:
-      - backend_net
+      - secure_back
+      - secure_front
     depends_on:
       - db
-    expose:
-      - "5000"
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.app.rule=Host(`app.localhost`)"
+      - "traefik.http.routers.app.entrypoints=websecure"
+      - "traefik.http.routers.app.tls=true"
+      - "traefik.http.routers.app.tls.certresolver=selfsigned"
 
-  proxy:
-    image: nginx:alpine
-    container_name: proxy
+  traefik:
+    image: traefik:latest
+    container_name: traefik
+    command:
+      - "--api.insecure=true"
+      - "--providers.docker=true"
+      - "--entrypoints.web.address=:80"
+      - "--entrypoints.websecure.address=:443"
+      - "--entrypoints.web.http.redirections.entryPoint.to=websecure"
+      - "--entrypoints.web.http.redirections.entryPoint.scheme=https"
+      - "--certificatesresolvers.selfsigned.acme.tlschallenge=true"
+      - "--certificatesresolvers.selfsigned.acme.email=admin@example.com"
+      - "--certificatesresolvers.selfsigned.acme.storage=/letsencrypt/acme.json"
     ports:
-      - "8080:80"
+      - "80:80"
+      - "443:443"
+      - "8081:8080"
     volumes:
-      - ./proxy/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - "/var/run/docker.sock:/var/run/docker.sock:ro"
+      - ./letsencrypt:/letsencrypt
+      - ./certs:/certs:ro
     networks:
-      - frontend_net
-      - backend_net
+      - secure_front
+      - secure_back
+
+  cadvisor:
+    image: gcr.io/cadvisor/cadvisor:latest
+    container_name: cadvisor
+    networks:
+      - monitoring_net
+    ports:
+      - "8082:8080"
+    volumes:
+      - "/:/rootfs:ro"
+      - "/var/run:/var/run:rw"
+      - "/sys:/sys:ro"
+      - "/var/lib/docker/:/var/lib/docker:ro"
+
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: prometheus
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    networks:
+      - monitoring_net
+      - secure_front
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.prometheus.rule=Host(`prometheus.localhost`)"
+      - "traefik.http.routers.prometheus.entrypoints=websecure"
+      - "traefik.http.routers.prometheus.tls=true"
+      - "traefik.http.routers.prometheus.tls.certresolver=selfsigned"
+
+  grafana:
+    image: grafana/grafana:latest
+    container_name: grafana
+    environment:
+      - GF_SECURITY_ADMIN_USER=admin
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+    networks:
+      - monitoring_net
+      - secure_front
     depends_on:
-      - app
+      - prometheus
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.grafana.rule=Host(`grafana.localhost`)"
+      - "traefik.http.routers.grafana.entrypoints=websecure"
+      - "traefik.http.routers.grafana.tls=true"
+      - "traefik.http.routers.grafana.tls.certresolver=selfsigned"
+
+  registry:
+    image: registry:2     
+    container_name: registry
+    ports:
+      - "5000:5000"
+    networks:
+      - secure_back
+    restart: always
+    volumes:
+      - ./registry:/var/lib/registry
 
 networks:
-  frontend_net:
-  backend_net:
+  secure_front:
+    driver: bridge
+  secure_back:
+    driver: bridge
+  monitoring_net:
+    driver: bridge
